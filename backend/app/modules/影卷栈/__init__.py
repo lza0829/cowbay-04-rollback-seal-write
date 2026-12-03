@@ -35,8 +35,7 @@ CREATE TABLE IF NOT EXISTS 快照簿 (
   引用数 INTEGER NOT NULL DEFAULT 0,
   摘要 TEXT NOT NULL DEFAULT '',
   打时 TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS cow层叠 (
+);CREATE TABLE IF NOT EXISTS cow层叠 (
   层号 TEXT PRIMARY KEY,
   快照号 TEXT NOT NULL,
   父层 TEXT NOT NULL DEFAULT '',
@@ -71,11 +70,14 @@ CREATE TABLE IF NOT EXISTS 空桩 (
 );
 """
     )
+    # 回滚封印写：权威落回滚点侧（封印册票根 + 回滚点指证 + 快照簿派生态）
+    from app.modules import 回滚封印写
+    回滚封印写.初始化(c)
 
 
 def 演示清台(c) -> dict:
     初始化(c)
-    for t in ("删账", "回滚点", "克隆册", "cow层叠", "快照簿", "卷册"):
+    for t in ("封印册", "删账", "回滚点", "克隆册", "cow层叠", "快照簿", "卷册"):
         c.execute(f"DELETE FROM {t}")
     ts = 现在()
     c.execute(
@@ -179,37 +181,23 @@ def 强删快照(c, 快照号: str) -> dict:
     return {"ok": True, "快照号": 快照号, "总览": 总览(c)}
 
 
-def 封印回滚点(c, 卷号: str, 目标快照: str) -> dict:
-    卷 = c.execute("SELECT * FROM 卷册 WHERE 卷号=?", (卷号,)).fetchone()
-    快 = c.execute("SELECT * FROM 快照簿 WHERE 快照号=?", (目标快照,)).fetchone()
-    if not 卷 or not 快:
-        raise 影卷异常("卷或快照不存在")
-    if 快["源卷"] != 卷号 and 卷["父快照"] != 目标快照:
-        # 允许源卷回滚到本卷快照；克隆卷也可钉到来源快照
-        if 快["源卷"] != 卷["父快照"] and 卷["态"] == "源" and 快["源卷"] != 卷号:
-            raise 影卷异常("快照不属于该卷链")
-    点号 = 新号("回")
-    c.execute(
-        "INSERT INTO 回滚点(点号,卷号,目标快照,封印,落时) VALUES(?,?,?,?,?)",
-        (点号, 卷号, 目标快照, "是", 现在()),
-    )
-    c.execute("UPDATE 快照簿 SET 态='封印' WHERE 快照号=?", (目标快照,))
-    c.commit()
-    return {"点号": 点号, "总览": 总览(c)}
-
-
 def 影卷核(c) -> dict:
+    from app.modules import 回滚封印写
     卷数 = c.execute("SELECT COUNT(*) FROM 卷册").fetchone()[0]
     活快 = c.execute("SELECT COUNT(*) FROM 快照簿 WHERE 态 IN ('活','封印')").fetchone()[0]
     层 = c.execute("SELECT COUNT(*) FROM cow层叠").fetchone()[0]
     引用和 = c.execute("SELECT COALESCE(SUM(引用数),0) FROM 快照簿").fetchone()[0]
     克隆 = c.execute("SELECT COUNT(*) FROM 克隆册").fetchone()[0]
+    封印票 = c.execute("SELECT COUNT(*) FROM 封印册 WHERE 态='有效'").fetchone()[0]
     封印点 = c.execute("SELECT COUNT(*) FROM 回滚点 WHERE 封印='是'").fetchone()[0]
+    封印态快照 = c.execute("SELECT COUNT(*) FROM 快照簿 WHERE 态='封印'").fetchone()[0]
+    同源 = 封印票 == 封印点 == 封印态快照
     核对 = (
         卷数 >= 1
         and 活快 >= 1
         and 层 >= 1
         and 引用和 == 克隆
+        and 同源
         and (封印点 >= 1 or 克隆 >= 1)
     )
     return {
@@ -219,5 +207,8 @@ def 影卷核(c) -> dict:
         "引用和": 引用和,
         "克隆数": 克隆,
         "封印回滚点": 封印点,
+        "封印票": 封印票,
+        "封印态快照": 封印态快照,
+        "同批": "同批" if 同源 else "漂票",
         "核对位": "通过" if 核对 else "未齐",
     }

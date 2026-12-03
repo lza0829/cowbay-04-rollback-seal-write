@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.db import 连接
-from app.modules import 影卷栈
+from app.modules import 影卷栈, 回滚封印写
 
 api = APIRouter()
 
@@ -42,11 +42,15 @@ def 列卷():
 
 
 @api.get("/快照簿")
-def 列快照():
+def 列快照(卷号: str = ""):
     c = 连接()
-    rows = [行(r) for r in c.execute("SELECT * FROM 快照簿 ORDER BY 打时 DESC").fetchall()]
-    c.close()
-    return rows
+    try:
+        if 卷号:
+            return 回滚封印写.按卷回翻(c, 卷号)
+        rows = [行(r) for r in c.execute("SELECT * FROM 快照簿 ORDER BY 打时 DESC").fetchall()]
+        return rows
+    finally:
+        c.close()
 
 
 @api.get("/cow层叠")
@@ -68,9 +72,23 @@ def 列克隆():
 @api.get("/回滚点")
 def 列回滚():
     c = 连接()
-    rows = [行(r) for r in c.execute("SELECT * FROM 回滚点 ORDER BY 落时 DESC").fetchall()]
-    c.close()
-    return rows
+    try:
+        rows = [
+            行(r)
+            for r in c.execute("SELECT * FROM 回滚点 ORDER BY 落时 DESC").fetchall()
+        ]
+        return rows
+    finally:
+        c.close()
+
+
+@api.get("/封印栏")
+def 封印栏(卷号: str = ""):
+    c = 连接()
+    try:
+        return 回滚封印写.封印栏(c, 卷号)
+    finally:
+        c.close()
 
 
 @api.get("/删账")
@@ -86,6 +104,16 @@ def 核():
     c = 连接()
     try:
         return 影卷栈.影卷核(c)
+    finally:
+        c.close()
+
+
+@api.get("/封印证")
+def 封印证(点号: str):
+    """核证四字段：卷号、封印有无、目标快照、核对点；回封号与错码同屏。"""
+    c = 连接()
+    try:
+        return 回滚封印写.核证(c, 点号)
     finally:
         c.close()
 
@@ -151,10 +179,79 @@ class 回滚体(BaseModel):
 
 @api.post("/封印回滚点")
 def 封印(body: 回滚体):
+    """兼容旧演示入口：单事务立点即封印，返回含点号与核证。"""
     c = 连接()
     try:
-        return 影卷栈.封印回滚点(c, body.卷号, body.目标快照)
-    except 影卷栈.影卷异常 as e:
-        raise HTTPException(400, str(e)) from e
+        return 回滚封印写.封印回滚点(c, body.卷号, body.目标快照)
+    except 回滚封印写.封印异常 as e:
+        # 无封印证漂目标类错误整拒，固定错码随包回，封印栏不得假绿
+        raise HTTPException(400, {"错码": e.错码, "信息": str(e)}) from e
+    finally:
+        c.close()
+
+
+class 立点体(BaseModel):
+    卷号: str
+    目标快照: str
+
+
+@api.post("/立回滚点")
+def 立点(body: 立点体):
+    """改目标入口的载体：先立未封印点，与封印入口拆开。"""
+    c = 连接()
+    try:
+        return 回滚封印写.立回滚点(c, body.卷号, body.目标快照)
+    except 回滚封印写.封印异常 as e:
+        raise HTTPException(400, {"错码": e.错码, "信息": str(e)}) from e
+    finally:
+        c.close()
+
+
+class 封印体(BaseModel):
+    点号: str
+    水位: int | None = None
+
+
+@api.post("/封印")
+def 封印点(body: 封印体):
+    c = 连接()
+    try:
+        return 回滚封印写.封印(c, body.点号, body.水位)
+    except 回滚封印写.封印异常 as e:
+        raise HTTPException(400, {"错码": e.错码, "信息": str(e)}) from e
+    finally:
+        c.close()
+
+
+class 改目标体(BaseModel):
+    点号: str
+    新目标: str
+    水位: int
+
+
+@api.post("/改目标")
+def 改目标(body: 改目标体):
+    """无封印才允许漂目标；回包缺封印证整拒（无证漂目标带固定错码）。"""
+    c = 连接()
+    try:
+        return 回滚封印写.改目标(c, body.点号, body.新目标, body.水位)
+    except 回滚封印写.封印异常 as e:
+        raise HTTPException(400, {"错码": e.错码, "信息": str(e)}) from e
+    finally:
+        c.close()
+
+
+class 揭体(BaseModel):
+    点号: str
+
+
+@api.post("/揭封印")
+def 揭(body: 揭体):
+    """解封拨杆：同事务同时清封印证与快照态。"""
+    c = 连接()
+    try:
+        return 回滚封印写.揭封印(c, body.点号)
+    except 回滚封印写.封印异常 as e:
+        raise HTTPException(400, {"错码": e.错码, "信息": str(e)}) from e
     finally:
         c.close()

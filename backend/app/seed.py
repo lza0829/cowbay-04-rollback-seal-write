@@ -1,11 +1,12 @@
 from app.db import 连接
-from app.modules import 影卷栈
+from app.db import 连接
+from app.modules import 影卷栈, 回滚封印写
 
 空桩说明 = {
     "快照半截回滚": "空桩待实装",
     "层叠世代钉": "空桩待实装",
     "克隆互斥闸": "空桩待实装",
-    "回滚封印写": "空桩待实装",
+    "回滚封印写": "实装：权威落回滚点侧，封印册票根+回滚点指证+快照簿派生态",
     "忙点删快照": "空桩待实装",
     "跨卷串层禁": "空桩待实装",
     "快照幂等键": "空桩待实装",
@@ -31,10 +32,13 @@ def 初始化库() -> None:
     try:
         影卷栈.初始化(c)
         for 名, 说明 in 空桩说明.items():
+            态 = "实装" if 名 == "回滚封印写" else "空"
             c.execute(
                 "INSERT OR IGNORE INTO 空桩(名,说明,态) VALUES(?,?,?)",
-                (名, 说明, "空"),
+                (名, 说明, 态),
             )
+        # 半截封印拉起禁假绿：自检不过即抛错，不静默 commit
+        回滚封印写.启动自检(c)
         if c.execute("SELECT COUNT(*) FROM 卷册").fetchone()[0] == 0:
             影卷栈.演示清台(c)
         else:
